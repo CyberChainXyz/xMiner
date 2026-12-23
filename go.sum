@@ -2,8 +2,8 @@ github.com/CyberChainXyz/fphash-go v1.1.0 h1:rGPSlLsf6AOV/WxpzUme3tx0nNU66OscUEH
 github.com/CyberChainXyz/fphash-go v1.1.0/go.mod h1:XY/hqRNxPduqbgIWoxF9gKSvXu7c8pYgHh3vGF21E34=
 github.com/CyberChainXyz/go-opencl v0.0.0-20241229131621-216260c11a44 h1:M6pl2+obPz3x+8o8Ks4j75+5Dcv+iLnyKw7tQtKwZNA=
 github.com/CyberChainXyz/go-opencl v0.0.0-20241229131621-216260c11a44/go.mod h1:BJYH3zDxxh9eJk3mSAT/XUB9tnhfOBsLDxLYSK7T6Jk=
-github.com/CyberChainXyz/stratum-jsonrpc2-ws v0.0.0-20240318232235-883dfbf0032c h1:RpSUCWlLTcqkQoFxvAP1yl9EfK0kO6ziUmfDzf1KBm8=
-github.com/CyberChainXyz/stratum-jsonrpc2-ws v0.0.0-20240318232235-883dfbf0032c/go.mod h1:Bjr+w0LCwFdMNSjNzuRSbDDLAW78QMQTVILxH4kbOQI=
+github.com/CyberChainXyz/stratum-jsonrpc2-ws v0.0.0-20261223214016-b35139b70f17 h1:rlfDNH/PgJI8JfgWW86SvpThMmt9pUlXu89cc9rxaNE=
+github.com/CyberChainXyz/stratum-jsonrpc2-ws v0.0.0-20261223214016-b35139b70f17/go.mod h1:Bjr+w0LCwFdMNSjNzuRSbDDLAW78QMQTVILxH4kbOQI=
 github.com/Microsoft/go-winio v0.6.1 h1:9/kr64B9VUZrLm5YYwbGtUJnMgqWVOdUAXu6Migciow=
 github.com/Microsoft/go-winio v0.6.1/go.mod h1:LRdKpFKfdobln8UmuiYcKPot9D2v6svN5+sAH+4kjUM=
 github.com/StackExchange/wmi v1.2.1 h1:VIkavFPXSjcnS+O8yTq7NI32k0R5Aj+v39y29VYDOSA=
