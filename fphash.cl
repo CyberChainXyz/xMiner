@@ -637,7 +637,7 @@ inline void generate_512(uint idx, __local ulong* in, __global ulong* out)
 }
 
 // __attribute__((reqd_work_group_size(1, 1, 1)))
-__kernel void cn0_cn_gpu(__global ulong *input, __global int *Scratchpad, __global ulong *states, uint Threads, ulong extraNonce)
+__kernel void cn0_cn_gpu(__global ulong *input, __global int *Scratchpad, __global ulong *states, uint Threads, ulong baseNonce)
 {
     const uint gIdx = getIdx();
     ulong State[25];
@@ -658,8 +658,8 @@ __kernel void cn0_cn_gpu(__global ulong *input, __global int *Scratchpad, __glob
 #else
             ((ulong8 *)State)[0] = vload8(0, input);
 #endif
-            State[8]  = as_ulong(as_uchar8(extraNonce + get_global_id(0)).s76543210);
-            // State[8]  = extraNonce + get_global_id(0);
+            // baseNonce is an argument and not the global offset, because some drivers truncate the offset to 32 bits
+            State[8]  = as_ulong(as_uchar8(baseNonce + gIdx).s76543210);
             State[9]  = input[9];
             State[10] = input[10];
 

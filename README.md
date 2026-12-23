@@ -37,7 +37,7 @@ Available OpenCL devices:
 
 ## Device Selection
 
-You can choose specific devices to mine with using the `-devices` or `-d` flag:
+You can choose specific devices to mine with using the `-devices` or `-d` flag. The indices are the ones shown by `./xMiner -info -all`; they start at 1 and do not depend on `-all`. Any listed device can be selected, and an invalid index is an error:
 
 ```bash
 # Use specific devices (e.g., devices 1 and 3)
@@ -48,7 +48,7 @@ You can choose specific devices to mine with using the `-devices` or `-d` flag:
 # Use all OpenCL devices
 ./xMiner -all
 
-# Use AMD and NVIDIA GPU devices (default behavior)
+# Use AMD, NVIDIA and Apple GPU devices (default behavior)
 ./xMiner
 ```
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	cl "github.com/CyberChainXyz/go-opencl"
 	stratum "github.com/CyberChainXyz/stratum-jsonrpc2-ws"
@@ -8,6 +9,16 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+// hangTimeout is how long a batch may run before the device is reported as
+// hanging. A batch normally takes from milliseconds to a few seconds.
+const hangTimeout = time.Minute
+
+// A device that returns an error is initialized again, at most maxRestarts
+// times in a row. A device that worked for restartResetTime starts over with
+// the full number of restarts.
+const maxRestarts = 3
+const restartResetTime = 10 * time.Minute
 
 type Miner struct {
 	index           int
@@ -21,27 +32,54 @@ type Miner struct {
 	unroll          int
 	workSize        int
 	maxThreads      uint64
+	extraNonce      uint64 // of the current job
+	lostWarned      bool   // the lost solutions of the current job were reported
+
+	intensity    float64
+	restartDelay time.Duration
 
 	hashLoopNum   uint64
 	hashLastStamp uint64
 	hashRate      atomic.Uint64
+	batchStart    atomic.Pointer[time.Time] // nil when no batch is running
+	stopped       atomic.Bool               // set when run() gave up because of an error
 }
 
 func newMiner(index int, device *cl.OpenCLDevice, intensity float64) (*Miner, error) {
-	miner := &Miner{index: index, device: device}
+	miner := &Miner{index: index, device: device, intensity: intensity, restartDelay: 10 * time.Second}
 	err := miner.init(intensity)
 	if err != nil {
+		miner.free()
 		return nil, err
 	}
 	return miner, nil
 }
 
 func (miner *Miner) free() {
-	miner.runner.Free()
+	if miner.runner != nil {
+		miner.runner.Free()
+		miner.runner = nil
+	}
+}
+
+// batchTime returns for how long the current batch is running, 0 if there is none.
+func (miner *Miner) batchTime() time.Duration {
+	start := miner.batchStart.Load()
+	if start == nil {
+		return 0
+	}
+	return time.Since(*start)
 }
 
 func (miner *Miner) init(intensity float64) error {
 	device := miner.device
+	if device.Max_work_group_size < 16 {
+		return fmt.Errorf("max work group size is %d, at least 16 is needed", device.Max_work_group_size)
+	}
+	threads := float64(device.Max_compute_units*6*8) * intensity
+	if threads*MEMORY > float64(device.Global_mem_size) {
+		return fmt.Errorf("intensity %v is too high: it needs %.0f MiB, the device has %d MiB", intensity, threads*MEMORY/(1<<20), device.Global_mem_size>>20)
+	}
 	runner, err := device.InitRunner()
 	if err != nil {
 		return fmt.Errorf("InitRunner err: %s, %v", device.Name, err)
@@ -53,7 +91,7 @@ func (miner *Miner) init(intensity float64) error {
 	miner.compMode = 1
 	miner.unroll = 1
 	miner.workSize = min(int(device.Max_work_group_size)/16, 8)
-	miner.maxThreads = uint64(float64(device.Max_compute_units*6*8) * intensity)
+	miner.maxThreads = uint64(threads)
 	if miner.maxThreads <= 0 {
 		miner.maxThreads = 100
 	}
@@ -116,53 +154,151 @@ func (miner *Miner) updateStats() {
 
 }
 
-func (miner *Miner) run(pool stratum.PoolIntf) {
+// resetStats clears the hash rate, so an idle or stopped miner reports 0 and
+// the idle time is not counted when mining starts again.
+func (miner *Miner) resetStats() {
+	miner.hashRate.Store(0)
 	miner.hashLastStamp = uint64(time.Now().UnixMilli())
 	miner.hashLoopNum = 0
-top_loop:
+}
+
+// sameJob reports whether two jobs describe the same work. The JobId alone is
+// not enough: a pool may assign a new extraNonce or target to the same job,
+// for example after a resubscription.
+func sameJob(a, b *stratum.Job) bool {
+	return a.JobId == b.JobId &&
+		a.ExtraNonce == b.ExtraNonce &&
+		a.Target == b.Target &&
+		bytes.Equal(a.PowHash, b.PowHash) &&
+		bytes.Equal(a.SeedHash, b.SeedHash)
+}
+
+// nonceInRange reports whether the count nonces from startNonce on fit in the
+// bits that the extraNonce leaves to this miner. The nonces after that belong
+// to other miners of the pool.
+func nonceInRange(job *stratum.Job, startNonce uint64, count uint64) bool {
+	last := startNonce + count - 1
+	if last < startNonce {
+		return false
+	}
+	return job.ExtraNonceSizeBits <= 0 || last>>(64-job.ExtraNonceSizeBits) == 0
+}
+
+// run mines until the device fails too many times in a row.
+func (miner *Miner) run(pool stratum.PoolIntf) {
+	defer miner.stopped.Store(true)
+
+	restarts := 0
+	for {
+		start := time.Now()
+		err := miner.mine(pool)
+		miner.resetStats()
+		if time.Since(start) > restartResetTime {
+			restarts = 0
+		}
+
+		for err != nil {
+			log.Printf("Device [%d] %s: %v\n", miner.index, miner.device.Name, err)
+			if restarts >= maxRestarts {
+				log.Printf("Device [%d] %s: still failing after %d restarts, stop\n", miner.index, miner.device.Name, restarts)
+				return
+			}
+			restarts++
+			delay := miner.restartDelay * time.Duration(restarts)
+			log.Printf("Device [%d] %s: restart %d/%d in %v\n", miner.index, miner.device.Name, restarts, maxRestarts, delay)
+			time.Sleep(delay)
+			err = miner.restart()
+		}
+	}
+}
+
+// restart releases all OpenCL resources and initializes the device again.
+func (miner *Miner) restart() error {
+	// The driver may hang here too, let batchTime() show it.
+	start := time.Now()
+	miner.batchStart.Store(&start)
+	defer miner.batchStart.Store(nil)
+
+	miner.free()
+	err := miner.init(miner.intensity)
+	if err != nil {
+		miner.free()
+	}
+	return err
+}
+
+// mine works on the jobs of the pool, it only returns on errors.
+func (miner *Miner) mine(pool stratum.PoolIntf) error {
+	miner.resetStats()
+
 	for {
 		job := pool.LastJob()
 		// wait for first job
 		if job == nil {
 			time.Sleep(time.Second * 3)
+			miner.resetStats()
 			continue
 		}
-		miner.setJob(job.Input(), job.Target, job.ExtraNonce)
+		if err := miner.setJob(job.Input(), job.Target, job.ExtraNonce); err != nil {
+			return fmt.Errorf("setJob err: %v", err)
+		}
+		exhausted := false
 
-		for pool.LastJob().JobId == job.JobId {
+		for {
+			// Use the ReceiveTime of the latest job: the pool may send the same work again.
+			latest := pool.LastJob()
+			if !sameJob(latest, job) {
+				if exhausted {
+					miner.resetStats() // do not count the wait
+				}
+				break
+			}
 			// If no new job are received within 5 minutes, pause.
-			if time.Since(job.ReceiveTime) > time.Minute*5 {
+			if time.Since(latest.ReceiveTime) > time.Minute*5 {
 				log.Printf("No new job are received within 5 minutes, miner %d-%s pause!", miner.index, miner.device.Name)
+				miner.resetStats() // report 0 while paused
 				time.Sleep(5 * time.Second)
+				miner.resetStats() // do not count the pause
+				continue
+			}
+			if exhausted {
+				time.Sleep(100 * time.Millisecond)
 				continue
 			}
 			startNonce := job.GetNonce(miner.maxThreads)
+			if !nonceInRange(job, startNonce, miner.maxThreads) {
+				log.Printf("All nonces of job %s are used, miner %d-%s waits for a new job", job.JobId, miner.index, miner.device.Name)
+				exhausted = true
+				miner.resetStats()
+				continue
+			}
 
+			batchStart := time.Now()
+			miner.batchStart.Store(&batchStart)
 			output, err := miner.runJob(startNonce)
-			miner.updateStats()
+			miner.batchStart.Store(nil)
 			if err != nil {
-				log.Printf("RunKernel err: %s, %v\n", miner.device.Name, err)
-				break top_loop
-			} else {
-				if pool.IsFake() {
-					continue
-				}
-				for _, nonce := range output {
-					go func(nonce uint32) {
-						realNonce := job.ExtraNonce + startNonce + uint64(nonce)
+				return fmt.Errorf("RunKernel err: %v", err)
+			}
+			miner.updateStats()
+			if pool.IsFake() {
+				continue
+			}
+			for _, nonce := range output {
+				go func(nonce uint32) {
+					realNonce := job.ExtraNonce + startNonce + uint64(nonce)
 
-						result, err := pool.SubmitJobWork(job, realNonce)
-						if err != nil {
-							log.Printf("SubmitJobWork err: %d-%s, 0x%x, %v\n", miner.index, miner.device.Name, realNonce, err)
+					result, err := pool.SubmitJobWork(job, realNonce)
+					if err != nil {
+						log.Printf("SubmitJobWork err: %d-%s, 0x%x, %v\n", miner.index, miner.device.Name, realNonce, err)
+					} else {
+						if result {
+							log.Printf("Solutions accepted: %d-%s, 0x%x\n", miner.index, miner.device.Name, realNonce)
 						} else {
-							if result {
-								log.Printf("Solutions accepted: %d-%s, 0x%x\n", miner.index, miner.device.Name, realNonce)
-							} else {
-								log.Printf("Solutions rejected: %d-%s, 0x%x\n", miner.index, miner.device.Name, realNonce)
-							}
+							log.Printf("Solutions rejected: %d-%s, 0x%x\n", miner.index, miner.device.Name, realNonce)
 						}
-					}(nonce)
-				}
+					}
+				}(nonce)
 			}
 		}
 	}
@@ -190,14 +326,9 @@ func (miner *Miner) setJob(source []byte, target uint64, extraNonce uint64) erro
 		return fmt.Errorf("WriteBuffer input_buf err: %v", err)
 	}
 
-	// kernel params
-	k0_args := []cl.KernelParam{
-		cl.BufferParam(input_buf),
-		cl.BufferParam(scratchpads_buf),
-		cl.BufferParam(states_buf),
-		cl.Param(&numThreads),
-		cl.Param(&extraNonce),
-	}
+	// the cn0_cn_gpu params depend on the start nonce, see runJob
+	miner.extraNonce = extraNonce
+	miner.lostWarned = false
 
 	// kernel params
 	k00_args := []cl.KernelParam{
@@ -219,10 +350,6 @@ func (miner *Miner) setJob(source []byte, target uint64, extraNonce uint64) erro
 		cl.BufferParam(output_buf),
 		cl.Param(&target),
 		cl.Param(&numThreads),
-	}
-	err = runner.SetKernelArgs("cn0_cn_gpu", k0_args)
-	if err != nil {
-		return fmt.Errorf("SetKernelArgs cn0_cn_gpu err: %v", err)
 	}
 	err = runner.SetKernelArgs("cn00_cn_gpu", k00_args)
 	if err != nil {
@@ -262,12 +389,22 @@ func (miner *Miner) runJob(startNonce uint64) ([]uint32, error) {
 		g_thd = ((g_intensity + w_size - 1) / w_size) * w_size
 	}
 
-	err := cl.WriteBuffer(runner, NonceLen*0xFF, output_buf, []uint32{0}, false)
+	// Blocking: the source is Go memory, which must not be used after the call returns.
+	err := cl.WriteBuffer(runner, NonceLen*0xFF, output_buf, []uint32{0}, true)
 	if err != nil {
 		return nil, fmt.Errorf("WriteBuffer output_buf err: %v", err)
 	}
 
-	err = runner.RunKernel("cn0_cn_gpu", 1, []uint64{startNonce}, []uint64{g_thd}, nil, nil, false)
+	numThreads := uint32(miner.maxThreads)
+	baseNonce := miner.extraNonce + startNonce
+	k0_args := []cl.KernelParam{
+		cl.BufferParam(miner.input_buf),
+		cl.BufferParam(miner.scratchpads_buf),
+		cl.BufferParam(miner.states_buf),
+		cl.Param(&numThreads),
+		cl.Param(&baseNonce),
+	}
+	err = runner.RunKernel("cn0_cn_gpu", 1, nil, []uint64{g_thd}, nil, k0_args, false)
 	if err != nil {
 		return nil, fmt.Errorf("RunKernel cn0_cn_gpu err: %v", err)
 	}
@@ -282,7 +419,7 @@ func (miner *Miner) runJob(startNonce uint64) ([]uint32, error) {
 		return nil, fmt.Errorf("RunKernel cn1_cn_gpu err: %v", err)
 	}
 
-	err = runner.RunKernel("cn2", 2, []uint64{0, startNonce}, []uint64{8, g_thd}, []uint64{8, w_size}, nil, false)
+	err = runner.RunKernel("cn2", 2, nil, []uint64{8, g_thd}, []uint64{8, w_size}, nil, false)
 	if err != nil {
 		return nil, fmt.Errorf("RunKernel cn2 err: %v", err)
 	}
@@ -293,6 +430,10 @@ func (miner *Miner) runJob(startNonce uint64) ([]uint32, error) {
 		return nil, fmt.Errorf("ReadBuffer output_buf err: %v", err)
 	}
 	resultCount := min(output[0xFF], 0xFF)
+	if lost := output[0xFF] - resultCount; lost > 0 && !miner.lostWarned {
+		miner.lostWarned = true
+		log.Printf("Device [%d] lost %d solutions of a batch: the difficulty is too low, use a lower -intensity", miner.index, lost)
+	}
 	// return Result
 	return output[:resultCount], nil
 }
