@@ -52,6 +52,14 @@ You can choose specific devices to mine with using the `-devices` or `-d` flag. 
 ./xMiner
 ```
 
+## CPU usage
+
+Many OpenCL drivers keep a CPU core busy while they wait for the GPU. xMiner avoids this: it sleeps until shortly before the end of each batch. If this lowers the hash rate on your system, use the wait of the driver instead:
+
+```bash
+./xMiner -busy-wait
+```
+
 ## Solo mining
 
 **Run a [CyberChain](https://github.com/CyberChainXyz/go-cyberchain) client with mining feature enabled**

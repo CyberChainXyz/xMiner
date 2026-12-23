@@ -35,6 +35,7 @@ type Miner struct {
 	extraNonce      uint64 // of the current job
 	lostWarned      bool   // the lost solutions of the current job were reported
 
+	waiter       batchWaiter
 	intensity    float64
 	restartDelay time.Duration
 
@@ -86,6 +87,7 @@ func (miner *Miner) init(intensity float64) error {
 	}
 
 	miner.runner = runner
+	miner.waiter = batchWaiter{}
 
 	// kernel constants
 	miner.compMode = 1
@@ -424,6 +426,13 @@ func (miner *Miner) runJob(startNonce uint64) ([]uint32, error) {
 		return nil, fmt.Errorf("RunKernel cn2 err: %v", err)
 	}
 
+	if !busyWait {
+		err = miner.waitBatch()
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// ReadBuffer
 	err = cl.ReadBuffer(runner, 0, output_buf, output)
 	if err != nil {
@@ -436,4 +445,14 @@ func (miner *Miner) runJob(startNonce uint64) ([]uint32, error) {
 	}
 	// return Result
 	return output[:resultCount], nil
+}
+
+// waitBatch waits until all enqueued kernels are done.
+func (miner *Miner) waitBatch() error {
+	event, err := miner.runner.EnqueueMarker()
+	if err != nil {
+		return err
+	}
+	defer event.Release()
+	return miner.waiter.wait(event.Done)
 }

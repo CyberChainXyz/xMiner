@@ -36,6 +36,7 @@ var pass string
 var proxy string
 var intensity float64
 var deviceIndices string
+var busyWait bool
 
 func init() {
 	flag.BoolVar(&showInfo, "info", false, "Show all OpenCL device informations and exit.")
@@ -47,6 +48,7 @@ func init() {
 	flag.StringVar(&proxy, "proxy", "", "http/socks5 proxy used for the pool connection (e.g. http://127.0.0.1:1080).")
 	flag.Float64Var(&intensity, "intensity", 1, "Miner intensity factor")
 	flag.StringVar(&deviceIndices, "devices", "", "Comma-separated list of device indices to use (e.g., '1,3,4'), as shown by -info -all. Empty means all AMD, NVIDIA and Apple GPUs, or all devices with -all.")
+	flag.BoolVar(&busyWait, "busy-wait", false, "Wait for the GPU with the blocking call of the driver, which often uses a whole CPU core per device. Try it if the hash rate is lower without.")
 	flag.StringVar(&deviceIndices, "d", "", "Short for devices")
 }
 
