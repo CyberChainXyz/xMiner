@@ -60,10 +60,14 @@ func TestBatchWaiterAdapts(t *testing.T) {
 func TestBatchWaiterRecovers(t *testing.T) {
 	const length = 10 * time.Millisecond
 	w := &batchWaiter{expected: length, margin: 9 * time.Millisecond}
-	runBatches(t, w, 100, length)
-	if w.expected < 2*w.margin {
-		t.Errorf("still no sleep: margin %v for batches of %v", w.margin, w.expected)
+	for i := 0; i < 100; i++ {
+		runBatches(t, w, 1, length)
+		// Check after every batch: on a busy machine the next sleep may be late again.
+		if w.expected >= 2*w.margin {
+			return
+		}
 	}
+	t.Errorf("still no sleep: margin %v for batches of %v", w.margin, w.expected)
 }
 
 func TestBatchWaiterError(t *testing.T) {

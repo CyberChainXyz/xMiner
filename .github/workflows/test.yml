@@ -22,5 +22,7 @@ jobs:
         run: go get .
       - name: Build
         run: go build -v .
+      - name: Test (GPU tests are skipped without an OpenCL device)
+        run: go test -v .
       - name: Show OpenCL devices informations
         run: go run . -info -all
