@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	cl "github.com/CyberChainXyz/go-opencl"
@@ -187,40 +186,35 @@ func checkPoolUrl(poolUrl string) error {
 	return nil
 }
 
-// startMiners starts a miner on every device. A device that can not be
-// initialized is skipped, the others are still used. The devices are
-// initialized in parallel because the kernels take seconds to compile.
-func startMiners(devices []indexedDevice, intensity float64, pool stratum.PoolIntf) []*Miner {
-	started := make([]*Miner, len(devices))
+// initTimeout is how long to wait for devices that still initialize when no
+// other device works.
+const initTimeout = 5 * time.Minute
+
+// startMiners starts a miner on every device and sends it to the returned
+// channel, or nil if the device can not be initialized. The devices are
+// initialized in parallel because the kernels take seconds to compile. The
+// caller does not have to wait for all: a driver may hang.
+func startMiners(devices []indexedDevice, intensity float64, pool stratum.PoolIntf) <-chan *Miner {
+	started := make(chan *Miner, len(devices))
 	slots := make(chan struct{}, runtime.NumCPU())
-	var wg sync.WaitGroup
-	for i, device := range devices {
-		wg.Add(1)
-		go func(i int, device indexedDevice) {
-			defer wg.Done()
+	for _, device := range devices {
+		go func(device indexedDevice) {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 
 			miner, err := newMiner(device.index, device.OpenCLDevice, intensity)
 			if err != nil {
 				log.Printf("Device [%d] %s: Initialized failed, skipped - %v\n", device.index, device.Name, err)
+				started <- nil
 				return
 			}
 			log.Printf("Device [%d] %s: Initialized (maxThreads: %d, workSize: %d)\n",
 				miner.index, miner.device.Name, miner.maxThreads, miner.workSize)
-			started[i] = miner
 			go miner.run(pool)
-		}(i, device)
+			started <- miner
+		}(device)
 	}
-	wg.Wait()
-
-	var miners []*Miner
-	for _, miner := range started {
-		if miner != nil {
-			miners = append(miners, miner)
-		}
-	}
-	return miners
+	return started
 }
 
 // checkIntensity rejects zero, negative, infinite and NaN values.
@@ -308,18 +302,31 @@ func main() {
 
 	log.Printf("Pool connected: %s\n", pool.Url())
 
-	miners := startMiners(selectedDevices, intensity, pool)
-	if len(miners) == 0 {
-		log.Fatalln("No device could be initialized")
-	}
+	startTime := time.Now()
+	started := startMiners(selectedDevices, intensity, pool)
+	initializing := len(selectedDevices)
+	var miners []*Miner
 
 	// show miners hashRate
 	hashRateTick := time.Tick(time.Second * 10)
 	for {
-		<-hashRateTick
-		running := logStatus(miners)
-		if running == 0 {
-			log.Fatalln("All devices stopped, exit")
+		select {
+		case miner := <-started:
+			initializing--
+			if miner != nil {
+				miners = append(miners, miner)
+				sort.Slice(miners, func(i, j int) bool { return miners[i].index < miners[j].index })
+			} else if initializing == 0 && len(miners) == 0 {
+				log.Fatalln("No device could be initialized")
+			}
+		case <-hashRateTick:
+			running := logStatus(miners)
+			if initializing > 0 {
+				log.Printf("%d device(s) still initializing", initializing)
+			}
+			if running == 0 && (initializing == 0 || time.Since(startTime) > initTimeout) {
+				log.Fatalln("No device works, exit")
+			}
 		}
 	}
 }

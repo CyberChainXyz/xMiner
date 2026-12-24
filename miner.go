@@ -38,6 +38,7 @@ type Miner struct {
 	waiter       batchWaiter
 	intensity    float64
 	restartDelay time.Duration
+	offlineLimit time.Duration // pause when the pool is not connected for longer
 
 	hashLoopNum   uint64
 	hashLastStamp uint64
@@ -47,7 +48,7 @@ type Miner struct {
 }
 
 func newMiner(index int, device *cl.OpenCLDevice, intensity float64) (*Miner, error) {
-	miner := &Miner{index: index, device: device, intensity: intensity, restartDelay: 10 * time.Second}
+	miner := &Miner{index: index, device: device, intensity: intensity, restartDelay: 10 * time.Second, offlineLimit: 5 * time.Minute}
 	err := miner.init(intensity)
 	if err != nil {
 		miner.free()
@@ -232,6 +233,8 @@ func (miner *Miner) restart() error {
 // mine works on the jobs of the pool, it only returns on errors.
 func (miner *Miner) mine(pool stratum.PoolIntf) error {
 	miner.resetStats()
+	lastConnected := time.Now()
+	paused := false
 
 	for {
 		job := pool.LastJob()
@@ -247,20 +250,29 @@ func (miner *Miner) mine(pool stratum.PoolIntf) error {
 		exhausted := false
 
 		for {
-			// Use the ReceiveTime of the latest job: the pool may send the same work again.
-			latest := pool.LastJob()
-			if !sameJob(latest, job) {
+			if !sameJob(pool.LastJob(), job) {
 				if exhausted {
 					miner.resetStats() // do not count the wait
 				}
 				break
 			}
-			// If no new job are received within 5 minutes, pause.
-			if time.Since(latest.ReceiveTime) > time.Minute*5 {
-				log.Printf("No new job are received within 5 minutes, miner %d-%s pause!", miner.index, miner.device.Name)
-				miner.resetStats() // report 0 while paused
-				time.Sleep(5 * time.Second)
-				miner.resetStats() // do not count the pause
+			// Pause if the pool is offline. Do not pause because a job is old:
+			// a node sends a new one only for a new block or transaction, so
+			// if nobody else mines there is none before this one is solved.
+			if pool.Connected() {
+				lastConnected = time.Now()
+				if paused {
+					paused = false
+					log.Printf("Pool connected again, miner %d-%s continues", miner.index, miner.device.Name)
+					miner.resetStats() // do not count the pause
+				}
+			} else if time.Since(lastConnected) > miner.offlineLimit {
+				if !paused {
+					paused = true
+					log.Printf("Pool not connected for %v, miner %d-%s pause!", miner.offlineLimit, miner.index, miner.device.Name)
+					miner.resetStats() // report 0 while paused
+				}
+				time.Sleep(time.Second)
 				continue
 			}
 			if exhausted {

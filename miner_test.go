@@ -85,7 +85,8 @@ func TestKernelMatchesCPU(t *testing.T) {
 
 // testPool is a pool whose job can be replaced by the test.
 type testPool struct {
-	job atomic.Pointer[stratum.Job]
+	job     atomic.Pointer[stratum.Job]
+	offline atomic.Bool
 	// If set, called by LastJob, so in the goroutine of the miner.
 	hook atomic.Pointer[func()]
 
@@ -95,6 +96,9 @@ type testPool struct {
 
 func (p *testPool) IsFake() bool { return false }
 func (p *testPool) Url() string  { return "testPool" }
+func (p *testPool) Connected() bool {
+	return !p.offline.Load()
+}
 func (p *testPool) LastJob() *stratum.Job {
 	if hook := p.hook.Load(); hook != nil {
 		(*hook)()
@@ -138,11 +142,12 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timeout: %s", what)
 }
 
-// run() must follow an extraNonce change under the same JobId, pause on an old
-// job, resume when the same work is sent again, and report when it stops.
+// run() must follow an extraNonce change under the same JobId, keep mining an
+// old job, pause while the pool is offline, and report when it stops.
 func TestRunJobChanges(t *testing.T) {
 	forEachDevice(t, func(t *testing.T, miner *Miner) {
 		miner.restartDelay = time.Millisecond
+		miner.offlineLimit = 500 * time.Millisecond
 		pool := &testPool{}
 		pool.job.Store(testJob(0xaaaa, time.Now()))
 		go miner.run(pool)
@@ -152,10 +157,17 @@ func TestRunJobChanges(t *testing.T) {
 		pool.job.Store(testJob(0xbbbb, time.Now()))
 		waitFor(t, "solution for the new extraNonce", func() bool { return pool.hasNonceWithPrefix(0xbbbb) })
 
-		pool.job.Store(testJob(0xbbbb, time.Now().Add(-6*time.Minute)))
-		waitFor(t, "hash rate 0 while paused", func() bool { return miner.hashRate.Load() == 0 })
+		// An old job is still valid while the pool is connected.
+		pool.job.Store(testJob(0xeeee, time.Now().Add(-time.Hour)))
+		waitFor(t, "solution for an old job", func() bool { return pool.hasNonceWithPrefix(0xeeee) })
+		time.Sleep(2 * miner.offlineLimit)
+		if miner.hashRate.Load() == 0 {
+			t.Error("paused although the pool is connected")
+		}
 
-		pool.job.Store(testJob(0xbbbb, time.Now()))
+		pool.offline.Store(true)
+		waitFor(t, "hash rate 0 while the pool is offline", func() bool { return miner.hashRate.Load() == 0 })
+		pool.offline.Store(false)
 		waitFor(t, "hash rate after the pause", func() bool { return miner.hashRate.Load() > 0 })
 
 		// An unusable input buffer makes the next setJob fail. Once: the
@@ -216,7 +228,13 @@ func TestStartMinersSkipsBrokenDevice(t *testing.T) {
 	good := devices[0]
 	broken := indexedDevice{index: 9, OpenCLDevice: &cl.OpenCLDevice{Name: "broken"}}
 	pool := &testPool{} // no job, the miner only waits
-	miners := startMiners([]indexedDevice{broken, good}, 0.1, pool)
+	started := startMiners([]indexedDevice{broken, good}, 0.1, pool)
+	var miners []*Miner
+	for i := 0; i < 2; i++ {
+		if miner := <-started; miner != nil {
+			miners = append(miners, miner)
+		}
+	}
 	if len(miners) != 1 || miners[0].index != good.index {
 		t.Fatalf("got %d miner(s), want only device %d", len(miners), good.index)
 	}

@@ -5,7 +5,7 @@ go 1.21.0
 require (
 	github.com/CyberChainXyz/fphash-go v1.1.0
 	github.com/CyberChainXyz/go-opencl v0.0.0-20261223224342-bdc617a3dc25
-	github.com/CyberChainXyz/stratum-jsonrpc2-ws v0.0.0-20261223214016-b35139b70f17
+	github.com/CyberChainXyz/stratum-jsonrpc2-ws v0.0.0-20261224035802-6180d5bf5f9b
 )
 
 require (
