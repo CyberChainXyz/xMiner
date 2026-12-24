@@ -56,6 +56,16 @@ func TestBatchWaiterAdapts(t *testing.T) {
 	}
 }
 
+// One late wake-up must not end the sleeps forever for short batches.
+func TestBatchWaiterRecovers(t *testing.T) {
+	const length = 10 * time.Millisecond
+	w := &batchWaiter{expected: length, margin: 9 * time.Millisecond}
+	runBatches(t, w, 100, length)
+	if w.expected < 2*w.margin {
+		t.Errorf("still no sleep: margin %v for batches of %v", w.margin, w.expected)
+	}
+}
+
 func TestBatchWaiterError(t *testing.T) {
 	failed := errors.New("failed")
 	w := &batchWaiter{}

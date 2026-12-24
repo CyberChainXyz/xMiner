@@ -37,6 +37,10 @@ func (w *batchWaiter) wait(done func() (bool, error)) error {
 		// A single late wake-up is forgotten over the next batches.
 		late := time.Since(start) - sleep
 		w.margin = max(late+waitMinMargin, w.margin*3/4)
+	} else {
+		// Only a sleep measures the margin, so lower it slowly to sleep again
+		// after a while. Otherwise one late wake-up ends the sleeps forever.
+		w.margin = w.margin * 63 / 64
 	}
 
 	pollEnd := time.Now().Add(2 * w.margin)
