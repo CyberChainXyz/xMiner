@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	cl "github.com/CyberChainXyz/go-opencl"
 	stratum "github.com/CyberChainXyz/stratum-jsonrpc2-ws"
@@ -73,6 +74,32 @@ func (miner *Miner) batchTime() time.Duration {
 	return time.Since(*start)
 }
 
+// errWorkGroupSize means that a device can not run the kernels.
+var errWorkGroupSize = errors.New("work group size not supported")
+
+// checkWorkGroupSizes compares the work groups runJob uses with the largest the
+// device supports for each kernel. This limit can be below the one of the
+// device, for example for CPUs on macOS.
+func checkWorkGroupSizes(workSize int, supported func(kernelName string) (uint64, error)) error {
+	for _, kernel := range []struct {
+		name string
+		size uint64
+	}{
+		{"cn00_cn_gpu", 64},
+		{"cn1_cn_gpu", uint64(workSize) * 16},
+		{"cn2", uint64(workSize) * 8},
+	} {
+		size, err := supported(kernel.name)
+		if err != nil {
+			return fmt.Errorf("KernelWorkGroupSize %s err: %v", kernel.name, err)
+		}
+		if size < kernel.size {
+			return fmt.Errorf("%w: kernel %s needs %d, the device supports %d", errWorkGroupSize, kernel.name, kernel.size, size)
+		}
+	}
+	return nil
+}
+
 func (miner *Miner) init(intensity float64) error {
 	device := miner.device
 	if device.Max_work_group_size < 16 {
@@ -108,6 +135,10 @@ func (miner *Miner) init(intensity float64) error {
 	err = runner.CompileKernels(codes, kernelNameList, options)
 	if err != nil {
 		return fmt.Errorf("CompileKernels err: %s, %v", device.Name, err)
+	}
+
+	if err := checkWorkGroupSizes(miner.workSize, runner.KernelWorkGroupSize); err != nil {
+		return err
 	}
 
 	// create buffers

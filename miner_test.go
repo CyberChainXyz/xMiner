@@ -6,6 +6,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,9 @@ func forEachDevice(t *testing.T, f func(t *testing.T, miner *Miner)) {
 		t.Run(d.Name, func(t *testing.T) {
 			// about 512 threads whatever the device is
 			miner, err := newMiner(d.index, d.OpenCLDevice, 512/float64(d.Max_compute_units*6*8))
+			if errors.Is(err, errWorkGroupSize) {
+				t.Skip(err)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -221,11 +225,17 @@ func TestNoncesUsedUp(t *testing.T) {
 // A device that fails to initialize must not prevent the others from mining.
 func TestStartMinersSkipsBrokenDevice(t *testing.T) {
 	info, _ := cl.Info()
-	devices := listDevices(info)
-	if len(devices) == 0 {
-		t.Skip("no OpenCL device")
+	var good indexedDevice
+	for _, d := range listDevices(info) {
+		if miner, err := newMiner(d.index, d.OpenCLDevice, 0.1); err == nil {
+			miner.free()
+			good = d
+			break
+		}
 	}
-	good := devices[0]
+	if good.OpenCLDevice == nil {
+		t.Skip("no OpenCL device that can mine")
+	}
 	broken := indexedDevice{index: 9, OpenCLDevice: &cl.OpenCLDevice{Name: "broken"}}
 	pool := &testPool{} // no job, the miner only waits
 	started := startMiners([]indexedDevice{broken, good}, 0.1, pool)

@@ -4,6 +4,7 @@ on: [push]
 jobs:
   test:
     strategy:
+      fail-fast: false # show the results of all systems
       matrix:
         os: [ubuntu-22.04, windows-2022, macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}

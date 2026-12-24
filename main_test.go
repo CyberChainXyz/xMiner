@@ -189,3 +189,29 @@ func TestLogStatus(t *testing.T) {
 		t.Errorf("got %v, want %v", rates, want)
 	}
 }
+
+func TestCheckWorkGroupSizes(t *testing.T) {
+	sizes := func(cn00, cn1, cn2 uint64) func(string) (uint64, error) {
+		return func(name string) (uint64, error) {
+			return map[string]uint64{"cn00_cn_gpu": cn00, "cn1_cn_gpu": cn1, "cn2": cn2}[name], nil
+		}
+	}
+	for _, c := range []struct {
+		workSize       int
+		cn00, cn1, cn2 uint64
+		ok             bool
+	}{
+		{8, 256, 256, 256, true},
+		{8, 64, 128, 64, true}, // some drivers report just what the kernel requires
+		{4, 64, 64, 64, true},
+		{8, 1, 1, 1, false}, // CPU on macOS
+		{8, 32, 128, 64, false},
+		{8, 64, 64, 64, false},
+		{8, 64, 128, 32, false},
+	} {
+		err := checkWorkGroupSizes(c.workSize, sizes(c.cn00, c.cn1, c.cn2))
+		if (err == nil) != c.ok || err != nil && !errors.Is(err, errWorkGroupSize) {
+			t.Errorf("%+v: got %v", c, err)
+		}
+	}
+}
