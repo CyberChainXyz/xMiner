@@ -87,11 +87,15 @@ jobs:
         if: runner.os == 'Windows'
         uses: softprops/action-gh-release@v2
         with:
+          # tags like v1.2.3-beta
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: xMiner-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.zip
 
       - name: Release (Linux/Macos)
         if: runner.os != 'Windows'
         uses: softprops/action-gh-release@v2
         with:
+          # tags like v1.2.3-beta
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: xMiner-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.tar.gz
 
