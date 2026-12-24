@@ -24,7 +24,7 @@ type batchWaiter struct {
 
 // wait returns when done reports the end of the batch that was just started.
 func (w *batchWaiter) wait(done func() (bool, error)) error {
-	start := time.Now()
+	start := clock()
 	w.margin = min(max(w.margin, waitMinMargin), waitMaxMargin)
 
 	// A sleep is not worth it for a batch not much longer than the margin.
@@ -35,7 +35,7 @@ func (w *batchWaiter) wait(done func() (bool, error)) error {
 		slept = true
 		// Wake up earlier next time if the system woke this thread up late.
 		// A single late wake-up is forgotten over the next batches.
-		late := time.Since(start) - sleep
+		late := clock() - start - sleep
 		w.margin = max(late+waitMinMargin, w.margin*3/4)
 	} else {
 		// Only a sleep measures the margin, so lower it slowly to sleep again
@@ -43,17 +43,17 @@ func (w *batchWaiter) wait(done func() (bool, error)) error {
 		w.margin = w.margin * 63 / 64
 	}
 
-	pollEnd := time.Now().Add(2 * w.margin)
+	pollEnd := clock() + 2*w.margin
 	for polls := 1; ; polls++ {
 		finished, err := done()
 		if err != nil {
 			return err
 		}
 		if finished {
-			w.update(time.Since(start), slept && polls == 1)
+			w.update(clock()-start, slept && polls == 1)
 			return nil
 		}
-		if time.Now().After(pollEnd) {
+		if clock() > pollEnd {
 			time.Sleep(waitPollDelay)
 		}
 	}
