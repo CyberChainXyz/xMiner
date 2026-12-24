@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"testing"
 	"time"
 
@@ -155,5 +158,34 @@ func TestNonceInRange(t *testing.T) {
 		if got := nonceInRange(job, tt.start, tt.count); got != tt.want {
 			t.Errorf("%d bits, %d nonces from %#x: got %v", tt.bits, tt.count, tt.start, got)
 		}
+	}
+}
+
+// The HiveOS package takes the last hash rate of each device from the log, so a
+// device that does not work must log 0.
+func TestLogStatus(t *testing.T) {
+	working, stopped, hanging := &Miner{index: 1}, &Miner{index: 2}, &Miner{index: 3}
+	for _, miner := range []*Miner{working, stopped, hanging} {
+		miner.hashRate.Store(12345)
+	}
+	stopped.stopped.Store(true)
+	start := time.Now().Add(-2 * hangTimeout)
+	hanging.batchStart.Store(&start)
+
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	if running := logStatus([]*Miner{working, stopped, hanging}); running != 2 {
+		t.Errorf("%d running, want 2", running)
+	}
+
+	// the expression of h-stats.sh
+	rates := map[string]string{}
+	for _, m := range regexp.MustCompile(`Device \[([0-9]+)\] hashRate: ([0-9.]+)kH`).FindAllStringSubmatch(out.String(), -1) {
+		rates[m[1]] = m[2]
+	}
+	want := map[string]string{"1": "12.345", "2": "0.000", "3": "0.000"}
+	if !reflect.DeepEqual(rates, want) {
+		t.Errorf("got %v, want %v", rates, want)
 	}
 }

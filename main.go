@@ -231,6 +231,27 @@ func checkIntensity(intensity float64) error {
 	return nil
 }
 
+// logStatus logs the hash rate of all miners and returns how many still run.
+// Every device gets a "Device [N] hashRate: XkH" line, 0 if it does not work:
+// the HiveOS package reads the last one of each device from the log.
+func logStatus(miners []*Miner) (running int) {
+	for _, miner := range miners {
+		hashRate := miner.hashRate.Load()
+		if miner.stopped.Load() {
+			hashRate = 0
+			log.Printf("Device [%d] stopped because of an error", miner.index)
+		} else {
+			running++
+			if d := miner.batchTime(); d > hangTimeout {
+				hashRate = 0
+				log.Printf("Device [%d] no result for %v, the GPU or its driver may hang", miner.index, d.Round(time.Second))
+			}
+		}
+		log.Printf("Device [%d] hashRate: %.3fkH", miner.index, float64(hashRate)/1000)
+	}
+	return running
+}
+
 func main() {
 	flag.Parse()
 
@@ -296,19 +317,7 @@ func main() {
 	hashRateTick := time.Tick(time.Second * 10)
 	for {
 		<-hashRateTick
-		running := 0
-		for _, miner := range miners {
-			if miner.stopped.Load() {
-				log.Printf("Device [%d] stopped because of an error", miner.index)
-				continue
-			}
-			running++
-			if d := miner.batchTime(); d > hangTimeout {
-				log.Printf("Device [%d] no result for %v, the GPU or its driver may hang", miner.index, d.Round(time.Second))
-				continue
-			}
-			log.Printf("Device [%d] hashRate: %.3fkH", miner.index, float64(miner.hashRate.Load())/1000)
-		}
+		running := logStatus(miners)
 		if running == 0 {
 			log.Fatalln("All devices stopped, exit")
 		}
