@@ -13,7 +13,8 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.21.x'
+          # at least 1.23: before, sleeps on Windows are only exact to 15.6ms
+          go-version: '1.26.x'
       - name: Install dependencies packages for linux
         if: runner.os == 'Linux'
         run: sudo apt-get install ocl-icd-opencl-dev opencl-headers
