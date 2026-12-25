@@ -1,6 +1,9 @@
 name: Test
 on: [push]
 
+env:
+  MACOSX_DEPLOYMENT_TARGET: '12.0' # the same as in release.yml
+
 jobs:
   test:
     strategy:
@@ -23,6 +26,9 @@ jobs:
         run: go get .
       - name: Build
         run: go build -v .
+      - name: Pack it like for a release
+        shell: bash
+        run: .github/pack.sh xMiner-test test
       - name: Test (GPU tests are skipped without an OpenCL device)
         run: go test -v .
       - name: Show OpenCL devices informations

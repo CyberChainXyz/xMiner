@@ -6,11 +6,15 @@ on:
       - "v*.*.*"
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: '12.0' # the oldest macOS for Go 1.26. The default is the one of the build system
 
 jobs:
-  build_release:
+  build:
     strategy:
+      fail-fast: false # if a runner is missing, only its job has to run again
       matrix:
         os: [ubuntu-22.04, windows-2022, macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
@@ -35,68 +39,50 @@ jobs:
         run: |
           go build -v .
 
+      # Fails if the packed program does not start, so that nothing broken is released
+      - name: Pack
+        shell: bash
+        run: .github/pack.sh "xMiner-$RUNNER_OS-$RUNNER_ARCH-$GITHUB_REF_NAME" "$GITHUB_REF_NAME"
 
-      - name: Prepare files (Linux/Macos)
-        if: runner.os != 'Windows'
+      - name: Keep the package for the release
+        uses: actions/upload-artifact@v4
+        with:
+          name: xMiner-${{ runner.os }}-${{ runner.arch }}
+          path: dist/xMiner-*
+          if-no-files-found: error
+          overwrite: true # if the job runs again
+
+  # Runs only if all packages are good, so that a release is never incomplete. If a build has failed
+  # or was cancelled, "Re-run failed jobs" on the page of the run builds it again and then releases.
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Get the packages
+        uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+
+      # gh publishes the release after everything is uploaded
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PRERELEASE: ${{ contains(github.ref_name, '-') }} # tags like v1.2.3-beta
         run: |
-          mkdir "xMiner-${{ github.ref_name}}" && cd "xMiner-${{ github.ref_name }}"
-          mv ../xMiner ./
-          echo -e '#!/bin/sh\n./xMiner -pool=ws://127.0.0.1:8546' > solo_mining.sh
-          chmod +x solo_mining.sh
-          echo -e '#!/bin/sh\n./xMiner -user=username -pass=password -pool=wss://pool-address.com:port' > pool_mining.sh
-          chmod +x pool_mining.sh
-          echo -e '#!/bin/sh\n./xMiner -info -all' > opencl_info.sh
-          chmod +x opencl_info.sh
-          echo -e '#!/bin/sh\n./xMiner -mock -all' > benchmark.sh
-          chmod +x benchmark.sh
-
-      - name: Prepare files (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          mkdir xMiner-${{ github.ref_name}} && cd xMiner-${{ github.ref_name}}
-          mv ../xMiner.exe ./
-          echo 'xMiner.exe -pool=ws://127.0.0.1:8546' > solo_mining.bat
-          echo 'pause' >> solo_mining.bat
-          chmod +x solo_mining.bat
-          echo 'xMiner.exe -user=username -pass=password -pool=wss://pool-address.com:port' > pool_mining.bat
-          echo 'pause' >> pool_mining.bat
-          chmod +x pool_mining.bat
-          echo 'xMiner.exe -info -all' > opencl_info.bat
-          echo 'pause' >> opencl_info.bat
-          chmod +x opencl_info.bat
-          echo 'xMiner.exe -mock -all' > benchmark.bat
-          echo 'pause' >> benchmark.bat
-          chmod +x benchmark.bat
-
-      - name: Archive Release (Windows)
-        if: runner.os == 'Windows'
-        uses: thedoctor0/zip-release@0.7.6
-        with:
-          type: zip
-          filename: xMiner-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.zip
-          path: 'xMiner-${{ github.ref_name}}'
-
-      - name: Archive Release (Linux/Macos)
-        if: runner.os != 'Windows'
-        uses: thedoctor0/zip-release@0.7.6
-        with:
-          type: tar
-          filename: xMiner-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.tar.gz
-          path: 'xMiner-${{ github.ref_name}}'
-
-      - name: Release (Windows)
-        if: runner.os == 'Windows'
-        uses: softprops/action-gh-release@v2
-        with:
-          # tags like v1.2.3-beta
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          files: xMiner-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.zip
-
-      - name: Release (Linux/Macos)
-        if: runner.os != 'Windows'
-        uses: softprops/action-gh-release@v2
-        with:
-          # tags like v1.2.3-beta
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          files: xMiner-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.tar.gz
-
+          cd packages
+          ls -l
+          files=(
+            "xMiner-Linux-X64-$GITHUB_REF_NAME.tar.gz"
+            "xMiner-Windows-X64-$GITHUB_REF_NAME.zip"
+            "xMiner-macOS-X64-$GITHUB_REF_NAME.tar.gz"
+            "xMiner-macOS-ARM64-$GITHUB_REF_NAME.tar.gz"
+          )
+          for file in "${files[@]}"; do
+            [ -s "$file" ] || { echo "::error title=Release::$file is missing"; exit 1; }
+          done
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --prerelease="$PRERELEASE" --title "$GITHUB_REF_NAME" --notes ""
